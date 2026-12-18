@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-18
+
+### Added
+
+- Generic `prepare` module covering `*-crossbow` discovery, config selection,
+  route-hint resolution, cache-shaped closure validation, and host check reports.
+- Pluggable `PreparedStateStore` (with `FilePreparedStateStore`),
+  `PrerequisitePublisher`, and `PrepareHooks` traits plus `prepare_host_closure`,
+  `publish_missing_paths`, `publish_and_verify_paths`, and `is_prepared_on_cache`.
+- NixOS runtime-script shebang closure traversal (`audit_runtime_scripts` and
+  `audit_prepared_runtime_scripts`) in `audit`.
+
 ## [0.4.0] - 2026-11-27
 
 ### Added
@@ -56,5 +68,6 @@ First registry release of the existing Crossbow runtime library and executable.
 - Portable Nix packaging for hosted workers, with managed compiler-cache
   wrapping available through the separate `crossbow-switch-cached` output.
 
-[Unreleased]: https://github.com/caniko/nix-crossbow/compare/0.4.0...HEAD
+[Unreleased]: https://github.com/caniko/nix-crossbow/compare/0.5.0...HEAD
+[0.5.0]: https://github.com/caniko/nix-crossbow/compare/0.4.0...0.5.0
 [0.4.0]: https://github.com/caniko/nix-crossbow/compare/0.3.3...0.4.0
