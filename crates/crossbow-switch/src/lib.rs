@@ -26,6 +26,8 @@ pub mod executor;
 pub mod metadata;
 /// Structured derivation-closure planning for cache-shaped realizations.
 pub mod planner;
+/// Generic `*-crossbow` discovery, planning, validation, and prepare hooks.
+pub mod prepare;
 /// Opt-in preparation of explicitly selected native recovery roots.
 pub mod recovery;
 /// Parsed Crossbow requirements artifact (roots, drvs, fingerprint).
@@ -44,6 +46,16 @@ pub use planner::{
     ResolvedPlanInputs, RouteHintSpec, plan_closure, plan_closure_with_hints,
     plan_closure_with_substituters, plan_resolved_closure, resolve_plan_inputs,
     supports_plan_schema,
+};
+pub use prepare::{
+    CROSSBOW_CONFIG_SUFFIX, CROSSBOW_DISCOVERY_EXPR, CrossbowCheckReport, CrossbowHostPlan,
+    FilePreparedStateStore, PrepareHooks, PreparedStateStore, PrerequisitePublisher,
+    RouteHintConfig, build_check_report, crossbow_host_name, declared_cache_build_leaks,
+    is_prepared_on_cache, normalize_crossbow_config_name, parse_crossbow_configs,
+    plan_with_evaluation, prepare_host_closure, publish_and_verify_paths, publish_missing_paths,
+    realization_failure_hint, require_cache_shaped_closure_pre_resolved, resolve_route_hints,
+    select_crossbow_configs, undeclared_local_compiles, validate_cache_shaped_closure,
+    validate_pre_resolved_inputs,
 };
 pub use requirements::{LabeledRoot, RequirementsArtifact, RootDiff, diff_roots, label_roots};
 pub use runtime::RuntimePath;

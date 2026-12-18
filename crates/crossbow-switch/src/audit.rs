@@ -1,6 +1,6 @@
 //! Architecture checks for executable files in a realized Nix closure.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::os::unix::fs::PermissionsExt;
@@ -121,6 +121,12 @@ pub enum AuditError {
     /// The sorted list of audit findings.
     #[error("closure audit rejected {} entries; first finding: {:?}", .0.len(), .0.first())]
     Findings(Vec<AuditFinding>),
+    /// A scanned store path was not valid UTF-8.
+    #[error("closure audit encountered a non-UTF-8 runtime script path: {0:?}")]
+    NonUtf8Path(PathBuf),
+    /// A prepared closure root does not exist on disk.
+    #[error("prepared closure path does not exist: {}", .0.display())]
+    MissingClosurePath(PathBuf),
 }
 
 /// Audit the closure of an exact candidate and bind the report to its fingerprint.
@@ -134,6 +140,94 @@ pub fn audit_prepared_switch(
     let mut report = audit_paths(&prepared.closure, options)?;
     report.prepared_fingerprint = Some(prepared.fingerprint.clone());
     Ok(report)
+}
+
+/// Summary of a NixOS runtime-script shebang audit.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RuntimeScriptAuditReport {
+    /// Target system whose script interpreters were checked.
+    pub target_system: String,
+    /// Exact candidate fingerprint, when auditing a prepared switch.
+    pub prepared_fingerprint: Option<String>,
+    /// Number of non-source closure roots scanned.
+    pub closure_paths: usize,
+    /// Number of executable runtime scripts checked.
+    pub scripts: usize,
+}
+
+/// Audit executable runtime scripts reachable from a prepared NixOS switch
+/// closure (`nixos-system-*`, `system-path`, `*-etc`), skipping source trees
+/// and non-store target runtime symlinks.
+pub fn audit_prepared_runtime_scripts(
+    prepared: &PreparedSwitch,
+    options: &AuditOptions<'_>,
+) -> Result<RuntimeScriptAuditReport, AuditError> {
+    if prepared.closure.is_empty() {
+        return Err(AuditError::UncapturedClosure);
+    }
+    let mut report = audit_runtime_scripts(&prepared.closure, options)?;
+    report.prepared_fingerprint = Some(prepared.fingerprint.clone());
+    Ok(report)
+}
+
+/// Walk NixOS runtime closure roots (`nixos-system-*`, `system-path`, `*-etc`),
+/// follow store executable references, and audit executable `#!` scripts.
+pub fn audit_runtime_scripts(
+    paths: &[String],
+    options: &AuditOptions<'_>,
+) -> Result<RuntimeScriptAuditReport, AuditError> {
+    if !options.store_dir.is_absolute() {
+        return Err(AuditError::RelativePath(options.store_dir.into()));
+    }
+    let mut roots = BTreeSet::new();
+    let mut scripts = Vec::new();
+    let mut runtime_entries = BTreeSet::new();
+
+    for raw_path in paths {
+        let path = PathBuf::from(raw_path);
+        if !path.exists() {
+            return Err(AuditError::MissingClosurePath(path));
+        }
+        if is_source_root(&path) {
+            continue;
+        }
+        roots.insert(path.clone());
+        collect_runtime_entries(&path, options.store_dir, &mut runtime_entries)?;
+    }
+
+    let mut pending = runtime_entries.into_iter().collect::<VecDeque<_>>();
+    let mut visited = BTreeSet::new();
+    while let Some(path) = pending.pop_front() {
+        let resolved = at(&path, "resolve runtime entry", fs::canonicalize(&path))?;
+        if !visited.insert(resolved.clone()) {
+            continue;
+        }
+        let metadata = at(&resolved, "stat runtime entry", fs::metadata(&resolved))?;
+        if !metadata.is_file() {
+            continue;
+        }
+        let bytes = at(&resolved, "read runtime entry", fs::read(&resolved))?;
+        if bytes.starts_with(b"#!") && metadata.permissions().mode() & 0o111 != 0 {
+            scripts.push(
+                resolved
+                    .clone()
+                    .into_os_string()
+                    .into_string()
+                    .map_err(|_| AuditError::NonUtf8Path(resolved))?,
+            );
+        }
+        for reference in runtime_references(&bytes, options.store_dir) {
+            pending.push_back(reference);
+        }
+    }
+
+    let checked = audit_paths(&scripts, options)?;
+    Ok(RuntimeScriptAuditReport {
+        target_system: options.target_system.to_owned(),
+        prepared_fingerprint: None,
+        closure_paths: roots.len(),
+        scripts: checked.scripts,
+    })
 }
 
 /// Gate publication on a successful audit. No paths are sent on failure.
@@ -331,4 +425,200 @@ fn at<T>(path: &Path, operation: &'static str, result: io::Result<T>) -> Result<
         path: path.into(),
         source,
     })
+}
+
+fn collect_runtime_entries(
+    path: &Path,
+    store_dir: &Path,
+    entries: &mut BTreeSet<PathBuf>,
+) -> Result<(), AuditError> {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    if name == "system-path" {
+        collect_system_path(path, entries)?;
+    } else if name.starts_with("nixos-system-") {
+        for child in at(path, "read prepared toplevel", fs::read_dir(path))? {
+            let child = at(path, "read prepared toplevel entry", child)?;
+            match child.file_name().to_str() {
+                Some("etc") => {
+                    collect_config_tree(&child.path(), store_dir, entries, &mut BTreeSet::new())?;
+                }
+                Some("sw") => collect_system_path(&child.path(), entries)?,
+                _ if child.path().is_file() => {
+                    entries.insert(child.path());
+                }
+                _ => {}
+            }
+        }
+    } else if name.ends_with("-etc") {
+        collect_config_tree(path, store_dir, entries, &mut BTreeSet::new())?;
+    }
+    Ok(())
+}
+
+fn collect_system_path(path: &Path, entries: &mut BTreeSet<PathBuf>) -> Result<(), AuditError> {
+    let path = at(path, "resolve system path", fs::canonicalize(path))?;
+    for directory in ["bin", "sbin"] {
+        let directory = path.join(directory);
+        if !directory.is_dir() {
+            continue;
+        }
+        for child in at(&directory, "read system path", fs::read_dir(&directory))? {
+            let child = at(&directory, "read system path entry", child)?;
+            let child_path = child.path();
+            let resolved = at(
+                &child_path,
+                "resolve system entry",
+                fs::canonicalize(&child_path),
+            )?;
+            if resolved.is_file() {
+                entries.insert(resolved);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn is_target_runtime_symlink(path: &Path, store_dir: &Path) -> Result<bool, AuditError> {
+    let mut current = path.to_path_buf();
+    for _ in 0..40 {
+        let meta = at(
+            &current,
+            "inspect configuration entry",
+            fs::symlink_metadata(&current),
+        )?;
+        if !meta.file_type().is_symlink() {
+            return Ok(false);
+        }
+        let target = at(
+            &current,
+            "read configuration symlink",
+            fs::read_link(&current),
+        )?;
+        if target.is_absolute() && !target.starts_with(store_dir) {
+            return Ok(true);
+        }
+        current = if target.is_absolute() {
+            target
+        } else {
+            current
+                .parent()
+                .map(|parent| parent.join(&target))
+                .unwrap_or(target)
+        };
+        if fs::symlink_metadata(&current).is_err() {
+            return Ok(false);
+        }
+    }
+    Ok(false)
+}
+
+fn collect_config_tree(
+    path: &Path,
+    store_dir: &Path,
+    entries: &mut BTreeSet<PathBuf>,
+    visited: &mut BTreeSet<PathBuf>,
+) -> Result<(), AuditError> {
+    let resolved = at(path, "resolve configuration tree", fs::canonicalize(path))?;
+    if !visited.insert(resolved.clone()) {
+        return Ok(());
+    }
+    if resolved.is_file() {
+        entries.insert(resolved);
+        return Ok(());
+    }
+    for child in at(
+        &resolved,
+        "read configuration tree",
+        fs::read_dir(&resolved),
+    )? {
+        let child = at(&resolved, "read configuration tree entry", child)?;
+        let child_path = child.path();
+        if is_target_runtime_symlink(&child_path, store_dir)? {
+            continue;
+        }
+        if child_path.is_dir() {
+            collect_config_tree(&child_path, store_dir, entries, visited)?;
+        } else {
+            let resolved_child = at(
+                &child_path,
+                "resolve configuration entry",
+                fs::canonicalize(&child_path),
+            )?;
+            if resolved_child.is_file() {
+                entries.insert(resolved_child);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn store_references(bytes: &[u8], store_dir: &Path) -> BTreeSet<PathBuf> {
+    let mut prefix = store_dir.to_string_lossy().into_owned();
+    if !prefix.ends_with('/') {
+        prefix.push('/');
+    }
+    let prefix_bytes = prefix.as_bytes();
+    let mut references = BTreeSet::new();
+    let mut offset = 0;
+    while let Some(relative) = bytes[offset..]
+        .windows(prefix_bytes.len())
+        .position(|window| window == prefix_bytes)
+    {
+        let start = offset + relative;
+        let end = bytes[start..]
+            .iter()
+            .position(|byte| {
+                *byte == b'\0'
+                    || byte.is_ascii_whitespace()
+                    || matches!(
+                        byte,
+                        b'"' | b'\'' | b'`' | b')' | b']' | b'}' | b',' | b';' | b':'
+                    )
+            })
+            .map_or(bytes.len(), |length| start + length);
+        if let Ok(reference) = std::str::from_utf8(&bytes[start..end]) {
+            references.insert(PathBuf::from(reference));
+        }
+        offset = end.max(start + prefix_bytes.len());
+        if offset >= bytes.len() {
+            break;
+        }
+    }
+    references
+}
+
+fn runtime_references(bytes: &[u8], store_dir: &Path) -> BTreeSet<PathBuf> {
+    let allow_missing = !bytes.starts_with(b"\x7fELF");
+    store_references(bytes, store_dir)
+        .into_iter()
+        .filter(|path| {
+            path.is_file() || (allow_missing && is_runtime_executable_reference(path, store_dir))
+        })
+        .collect()
+}
+
+fn is_runtime_executable_reference(path: &Path, store_dir: &Path) -> bool {
+    let Ok(relative) = path.strip_prefix(store_dir) else {
+        return false;
+    };
+    let mut components = relative.components();
+    matches!(
+        (
+            components.next(),
+            components.next(),
+            components.next(),
+            components.next()
+        ),
+        (Some(_), Some(directory), Some(_), None)
+            if directory.as_os_str() == "bin" || directory.as_os_str() == "sbin"
+    )
+}
+
+fn is_source_root(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name == "source" || name.ends_with("-source"))
 }

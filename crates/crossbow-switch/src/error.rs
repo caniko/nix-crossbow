@@ -603,6 +603,47 @@ pub enum Error {
         #[from]
         source: serde_json::Error,
     },
+
+    /// A Crossbow configuration name or selection was invalid.
+    #[error("crossbow: {0}")]
+    InvalidCrossbowConfig(String),
+
+    /// A declarative route hint entry was malformed.
+    #[error("crossbow: route hint `{label}` is invalid: {reason}")]
+    InvalidRouteHint {
+        /// Hint label.
+        label: String,
+        /// Validation failure reason.
+        reason: String,
+    },
+
+    /// Pre-resolved planning inputs did not satisfy `.drv` preconditions.
+    #[error("crossbow: {0}")]
+    InvalidPreResolvedInput(String),
+
+    /// Authoritative closure validation blocked preparation or activation.
+    #[error(
+        "Crossbow authoritative plan is blocked for {host}: {count} {reason}{}",
+        if .preview.is_empty() {
+            String::new()
+        } else {
+            format!("; preview: {}", .preview)
+        }
+    )]
+    ClosureValidationBlocked {
+        /// Logical host name.
+        host: String,
+        /// Number of offending derivations.
+        count: usize,
+        /// Reason class for the block.
+        reason: &'static str,
+        /// Bounded preview of offending derivations.
+        preview: String,
+    },
+
+    /// Publication was requested for an empty store-path set.
+    #[error("crossbow: no realised build outputs to publish")]
+    EmptyPublishSet,
 }
 
 /// Convenient result alias for Crossbow switch operations.

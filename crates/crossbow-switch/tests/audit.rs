@@ -141,3 +141,29 @@ fn rejects_interpreter_cycles_and_missing_interpreters() {
             if path == alias && source.kind() == std::io::ErrorKind::NotFound
     ));
 }
+
+#[test]
+fn runtime_script_audit_skips_source_roots_and_target_symlinks() {
+    use crossbow_switch::audit::audit_runtime_scripts;
+
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("00000000000000000000000000000000-source");
+    let fixture = source.join("tests/init");
+    fs::create_dir_all(fixture.parent().unwrap()).unwrap();
+    executable(
+        &fixture,
+        b"#!/nix/store/00000000000000000000000000000000-bash/bin/bash\n",
+    );
+
+    let etc = dir.path().join("test-etc");
+    fs::create_dir_all(&etc).unwrap();
+    std::os::unix::fs::symlink("/run/current-system/sw/lib/modules", etc.join("modules")).unwrap();
+
+    let report = audit_runtime_scripts(
+        &[source.display().to_string(), etc.display().to_string()],
+        &AuditOptions::new("aarch64-linux"),
+    )
+    .unwrap();
+    assert_eq!(report.closure_paths, 1);
+    assert_eq!(report.scripts, 0);
+}
