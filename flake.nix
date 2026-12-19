@@ -2,7 +2,7 @@
   description = "QEMU-free cross-compilation helpers for Nix flakes";
 
   inputs = {
-    harbor-rs.url = "git+https://github.com/caniko/harbor-rs.git?ref=trunk&rev=3017b628b3a0603c2ebf7347a46951e8457ad414";
+    harbor-rs.url = "git+https://github.com/caniko/harbor-rs.git?ref=trunk&rev=d43ae828e6c33744f744b1d84df8e632c6cee4a9";
     nixpkgs.follows = "harbor-rs/nixpkgs";
     rust-overlay.follows = "harbor-rs/rust-overlay";
     flake-parts.url = "github:hercules-ci/flake-parts";
@@ -46,13 +46,10 @@
           then "aarch64-linux"
           else "x86_64-linux";
         crossPackageProbeOverrides = {
-          inherit
-            ((import inputs.nixpkgs {
-              localSystem = {inherit system;};
-              crossSystem = {system = crossPackageProbeHost;};
-            }))
-            hello
-            ;
+          inherit ((import inputs.nixpkgs {
+            localSystem = {inherit system;};
+            crossSystem = {system = crossPackageProbeHost;};
+          })) hello;
         };
         crossPackageProbe = inputs.self.lib.mkNixosSwitchSystem {
           build = system;
@@ -234,9 +231,10 @@
           {
             crossbow-switch = inputs.self.packages.${system}.crossbow-switch;
 
-            portable-package-cache-policy = assert !(inputs.self.packages.${system}.crossbow-switch.passthru.rsHarborBuildCacheWrapped or false);
-            assert inputs.self.packages.${system}.crossbow-switch-cached.passthru.rsHarborBuildCacheWrapped or false;
-              pkgs.runCommand "crossbow-portable-package-cache-policy" {} "touch $out";
+            portable-package-cache-policy =
+              assert !(inputs.self.packages.${system}.crossbow-switch.passthru.rsHarborBuildCacheWrapped or false);
+              assert inputs.self.packages.${system}.crossbow-switch-cached.passthru.rsHarborBuildCacheWrapped or false;
+                pkgs.runCommand "crossbow-portable-package-cache-policy" {} "touch $out";
 
             pin-manifest = let
               manifest = inputs.self.lib.mkPinManifest {
